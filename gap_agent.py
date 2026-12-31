@@ -37,7 +37,7 @@ def main():
     parser.add_argument("task", nargs="?", default="", help="Task description to execute autonomously")
     parser.add_argument("-t", "--task", dest="task_flag", default="", help="Task flag")
     parser.add_argument("-C", "--cd", "--workspace", dest="workspace", default="", help="Workspace directory (default: current directory)")
-    parser.add_argument("-m", "--model", default="gpt-6-astra", help="Model to use (default: gpt-6-astra)")
+    parser.add_argument("-m", "--model", default="claude-fable-5-2", help="Model to use (default: claude-fable-5-2 [Fable 5.2])")
     parser.add_argument("-e", "--effort", default="medium", choices=["high", "medium", "low", "deep", "thoughtful", "quick"], help="Reasoning effort")
     parser.add_argument("--max-turns", type=int, default=8, help="Maximum agent turns (default: 8)")
     parser.add_argument("--timeout", type=int, default=300, help="Total execution timeout in seconds (default: 300)")

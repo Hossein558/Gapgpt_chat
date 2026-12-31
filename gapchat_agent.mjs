@@ -184,7 +184,7 @@ function executeCommand(commandStr, workspace, timeoutMs = 45000) {
 export async function executeGapChatAgenticTask({
   task,
   workspace,
-  model = 'gpt-6-astra',
+  model = 'claude-fable-5-2',
   effort = 'medium',
   maxTurns = 8,
   timeoutSeconds = 300,

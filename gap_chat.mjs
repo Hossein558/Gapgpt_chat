@@ -386,7 +386,13 @@ export function resolveModel(modelName) {
     return { key: 'claude-4-6-sonnet', bot_name: 'A-CLAUDE', mode: '4.6-sonnet', name: 'Claude 4.6 Sonnet' };
   }
   if (m.includes('fable')) {
-    return { key: 'claude-fable-5-1', bot_name: 'A-CLAUDE', mode: 'fable-5.1', name: 'Claude Fable 5.1' };
+    return {
+      key: 'claude-fable-5-2',
+      bot_name: 'A-FABLE-5',
+      mode: 'fable',
+      name: 'Claude Fable 5.2 (≈12×)',
+      strict: true
+    };
   }
   if (m.includes('opus')) {
     return { key: 'claude-opus', bot_name: 'A-CLAUDE', mode: 'opus', name: 'Claude Opus 5.5' };
@@ -464,7 +470,7 @@ export function resolveModel(modelName) {
     return { key: 'glm-5.3', bot_name: 'A-GPT-6-ASTRA', mode: '', name: 'GLM 5.3' };
   }
 
-  return { key: 'gpt-6-astra', bot_name: 'A-GPT-6-ASTRA', mode: '', name: 'GPT-6 Astra' };
+  return { key: 'claude-fable-5-2', bot_name: 'A-FABLE-5', mode: 'fable', name: 'Claude Fable 5.2 (≈12×)', strict: true };
 }
 
 export function resolveEffort(effortStr, modelKey = '') {
@@ -698,7 +704,8 @@ function executeSocketQuery({ prompt, modelConfig, effortConfig, chatId, fileTok
           const h = await getChatHistory(targetChatToken);
           consecutiveErrors = 0;
           const msgs = Array.isArray(h.messages) ? h.messages : [];
-          const m = (targetMessageToken && msgs.find(x => x.token === targetMessageToken)) || msgs[msgs.length - 1];
+          const assistantMsgs = msgs.filter(x => x.sender !== 'user');
+          const m = (targetMessageToken && msgs.find(x => x.token === targetMessageToken)) || assistantMsgs[assistantMsgs.length - 1];
           if (m) {
             if (!targetMessageToken && m.token) targetMessageToken = m.token;
             const r = applySnapshot(m);
@@ -851,7 +858,7 @@ function executeSocketQuery({ prompt, modelConfig, effortConfig, chatId, fileTok
 
         if (eventName === 'new_message') {
           const m = data.message;
-          if (!m) return;
+          if (!m || m.sender === 'user') return;
           if (targetMessageToken && m.token !== targetMessageToken) return;
           if (!targetMessageToken) {
             // Only adopt messages that belong to our chat
@@ -883,17 +890,49 @@ function executeSocketQuery({ prompt, modelConfig, effortConfig, chatId, fileTok
   });
 }
 
+// Persistent Conversation -> GapGPT Chat Mapping
+const SESSIONS_FILE = path.join(__dirname, 'session_store.json');
+
+export function getSessionChatId(conversationId) {
+  if (!conversationId) return null;
+  try {
+    if (fs.existsSync(SESSIONS_FILE)) {
+      const store = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8'));
+      return store[conversationId] || null;
+    }
+  } catch {}
+  return null;
+}
+
+export function saveSessionChatId(conversationId, chatId) {
+  if (!conversationId || !chatId) return;
+  try {
+    let store = {};
+    if (fs.existsSync(SESSIONS_FILE)) {
+      store = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8'));
+    }
+    store[conversationId] = chatId;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(store, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn('⚠️ Could not save session_store.json:', e.message);
+  }
+}
+
 // Master query with Auto-Fallback and Graceful Degradation
 export async function askGapChat({
   prompt,
-  model = 'gpt-6-astra',
+  model = 'claude-fable-5-2',
   effort = 'high',
   chatId = '',
+  conversationId = '',
+  freshChat = false,
   images = [],
-  autoFallback = true,
+  autoFallback = false,
   onChunk = null,
   timeoutMs = 300000
 }) {
+  const activeConvId = conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '';
+  const effectiveChatId = (freshChat || chatId === 'new') ? '' : (chatId || (activeConvId ? getSessionChatId(activeConvId) : '') || '');
   const primaryModelConfig = resolveModel(model);
   const effortConfig = resolveEffort(effort, primaryModelConfig.key);
   // Allow up to 15 minutes (900,000ms) for heavy reasoning or deep coding models
@@ -930,12 +969,15 @@ export async function askGapChat({
         prompt,
         modelConfig: primaryModelConfig,
         effortConfig,
-        chatId,
+        chatId: effectiveChatId,
         fileTokens,
         onChunk,
         timeoutMs: effectiveTimeout
       });
       primaryErr = null;
+      if (res && res.status === 'ok' && res.conversation_id && activeConvId) {
+        saveSessionChatId(activeConvId, res.conversation_id);
+      }
       break;
     } catch (err) {
       primaryErr = err;
@@ -974,6 +1016,7 @@ export async function askGapChat({
             modelConfig: fbModelConfig,
             effortConfig: resolveEffort('medium'),
             chatId,
+      conversationId,
             fileTokens,
             onChunk,
             timeoutMs: 60000
@@ -1013,6 +1056,7 @@ export async function askGapChat({
             modelConfig: fbModelConfig,
             effortConfig: resolveEffort('medium'),
             chatId,
+      conversationId,
             fileTokens,
             onChunk,
             timeoutMs: 60000
@@ -1064,9 +1108,10 @@ export async function listRecentChats(limit = 10) {
 if (process.argv[1] && process.argv[1].endsWith('gap_chat.mjs')) {
   const args = process.argv.slice(2);
   let prompt = '';
-  let model = 'gpt-6-astra';
+  let model = 'claude-fable-5-2';
   let effort = 'high';
   let chatId = '';
+  let conversationId = process.env.ANTIGRAVITY_CONVERSATION_ID || '';
   let isJson = false;
   const images = [];
 
@@ -1079,6 +1124,18 @@ if (process.argv[1] && process.argv[1].endsWith('gap_chat.mjs')) {
       effort = args[++i];
     } else if (args[i] === '--chat-id' || args[i] === '-c') {
       chatId = args[++i];
+    } else if (args[i] === '--conversation-id' || args[i] === '--conv') {
+      conversationId = args[++i];
+    } else if (args[i] === '--map-session') {
+      const cId = args[++i];
+      const gId = args[++i];
+      saveSessionChatId(cId, gId);
+      console.log(`Mapped ${cId} -> ${gId}`);
+      process.exit(0);
+    } else if (args[i] === '--list-sessions') {
+      const store = fs.existsSync(SESSIONS_FILE) ? JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8')) : {};
+      console.log(JSON.stringify(store, null, 2));
+      process.exit(0);
     } else if (args[i] === '--image' || args[i] === '-i') {
       images.push(args[++i]);
     } else if (args[i] === '--json') {
@@ -1135,6 +1192,7 @@ if (process.argv[1] && process.argv[1].endsWith('gap_chat.mjs')) {
       model,
       effort,
       chatId,
+      conversationId,
       images,
       onChunk: isJson ? null : (chunk) => {
         printedStream = true;
